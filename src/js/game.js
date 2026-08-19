@@ -1,0 +1,658 @@
+import {
+  initAudio,
+  playGunshotSound,
+  playHitSound,
+  playReloadSound,
+  playBGM,
+} from "./audio.js";
+import { createBird, drawBirds } from "./bird.js";
+import { images, loadAssets } from "./assets.js";
+
+let currentBgIndex = 0;
+let isHoveringBird = false;
+
+// High score persisten menggunakan localStorage
+let highScore = parseInt(localStorage.getItem("duckHuntHighScore")) || 0;
+
+const canvas = document.getElementById("duckHuntCanvas");
+const ctx = canvas.getContext("2d");
+
+function resizeCanvas() {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+}
+window.addEventListener("resize", resizeCanvas);
+resizeCanvas();
+
+const GAME_STATE = {
+  LOADING: 0,
+  START: 1,
+  PLAYING: 2,
+  ROUND_TRANSITION: 3,
+  RELOADING: 4,
+  GAME_OVER: 5,
+  CREDITS: 6,
+};
+
+let gameState = GAME_STATE.LOADING;
+let score = 0;
+let round = 1;
+let birdsNeededToClear = 6;
+let birdsShotThisRound = 0;
+
+let hitStreak = 0;
+let floatingTexts = [];
+let gameTimer = 60;
+let timerInterval = null;
+
+let maxMagazineAmmo = 6;
+let currentAmmo = 6;
+
+let flashTimer = 0;
+let messageTimer = 0;
+let messageText = "";
+let reloadTimer = 0;
+const reloadDurationFrames = 50;
+
+let birds = [];
+let spawnCooldown = 0;
+
+let mouseX = 0;
+let mouseY = 0;
+window.addEventListener("mousemove", (e) => {
+  mouseX = e.clientX;
+  mouseY = e.clientY;
+});
+
+loadAssets(() => {
+  gameState = GAME_STATE.START;
+});
+
+function startNewRound() {
+  birdsShotThisRound = 0;
+  currentAmmo = maxMagazineAmmo;
+  spawnCooldown = 0;
+
+  messageText = `ROUND ${round}`;
+  messageTimer = 90;
+  gameState = GAME_STATE.ROUND_TRANSITION;
+}
+
+function startGame() {
+  initAudio();
+  playBGM();
+  score = 0;
+  round = 1;
+  birdsNeededToClear = 6;
+  hitStreak = 0;
+  floatingTexts = [];
+  gameTimer = 60;
+
+  if (images.backgrounds && images.backgrounds.length > 0) {
+    currentBgIndex = Math.floor(Math.random() * images.backgrounds.length);
+  }
+
+  if (timerInterval) clearInterval(timerInterval);
+  timerInterval = setInterval(() => {
+    if (
+      gameState === GAME_STATE.PLAYING ||
+      gameState === GAME_STATE.RELOADING ||
+      gameState === GAME_STATE.ROUND_TRANSITION
+    ) {
+      gameTimer--;
+      if (gameTimer <= 0) {
+        gameTimer = 0;
+        gameState = GAME_STATE.GAME_OVER;
+        clearInterval(timerInterval);
+      }
+    }
+  }, 1000);
+
+  startNewRound();
+  gameState = GAME_STATE.PLAYING;
+}
+
+function triggerReload() {
+  if (gameState === GAME_STATE.RELOADING || currentAmmo >= maxMagazineAmmo)
+    return;
+
+  gameState = GAME_STATE.RELOADING;
+  reloadTimer = reloadDurationFrames;
+  playReloadSound();
+}
+
+let selectedMenuIndex = 0; // 0 untuk PLAY, 1 untuk CREDITS
+
+window.addEventListener("keydown", (e) => {
+  if (gameState === GAME_STATE.START) {
+    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      selectedMenuIndex = selectedMenuIndex === 0 ? 1 : 0;
+    } else if (e.key === "Enter") {
+      if (selectedMenuIndex === 0) {
+        startGame();
+      } else {
+        gameState = GAME_STATE.CREDITS;
+      }
+    }
+  } else if (gameState === GAME_STATE.CREDITS) {
+    if (e.key === "Escape" || e.key === "Enter") {
+      gameState = GAME_STATE.START;
+    }
+  }
+});
+
+window.addEventListener("click", (e) => {
+  initAudio();
+  const clickX = e.clientX;
+  const clickY = e.clientY;
+
+  if (gameState === GAME_STATE.START) {
+    let playYCenter = canvas.height / 2 + 10;
+    let creditsYCenter = canvas.height / 2 + 65;
+
+    if (
+      clickX > canvas.width / 2 - 80 &&
+      clickX < canvas.width / 2 + 80 &&
+      clickY > playYCenter - 25 &&
+      clickY < playYCenter + 10
+    ) {
+      startGame();
+    } else if (
+      clickX > canvas.width / 2 - 80 &&
+      clickX < canvas.width / 2 + 80 &&
+      clickY > creditsYCenter - 25 &&
+      clickY < creditsYCenter + 10
+    ) {
+      gameState = GAME_STATE.CREDITS;
+    }
+    return;
+  } else if (gameState === GAME_STATE.CREDITS) {
+    gameState = GAME_STATE.START;
+    return;
+  }
+
+  if (gameState === GAME_STATE.GAME_OVER) {
+    startGame();
+    return;
+  }
+
+  if (gameState === GAME_STATE.PLAYING) {
+    if (clickY > canvas.height - 70) return;
+
+    if (currentAmmo > 0) {
+      currentAmmo--;
+      playGunshotSound();
+      flashTimer = 4;
+
+      let hitsThisShot = 0;
+      let firstHitX = clickX;
+      let firstHitY = clickY;
+
+      for (let bird of birds) {
+        if (bird.state === "flying") {
+          let dist = Math.hypot(clickX - bird.x, clickY - bird.y);
+          if (dist <= bird.radius + 15) {
+            playHitSound();
+            bird.state = "hit";
+            bird.fallTimer = 0;
+            hitsThisShot++;
+
+            birdsShotThisRound++;
+            let points = round * 100 + hitStreak * 25;
+            score += points;
+
+            if (score > highScore) {
+              highScore = score;
+              localStorage.setItem("duckHuntHighScore", highScore.toString());
+            }
+
+            firstHitX = bird.x;
+            firstHitY = bird.y;
+          }
+        }
+      }
+
+      if (hitsThisShot > 0) {
+        hitStreak += hitsThisShot;
+        floatingTexts.push({
+          text: `${hitStreak} HIT!`,
+          x: firstHitX,
+          y: firstHitY - 20,
+          life: 45,
+          color: hitStreak > 2 ? "#facc15" : "#34d399",
+        });
+      } else {
+        hitStreak = 0;
+      }
+
+      if (currentAmmo === 0) {
+        triggerReload();
+      }
+    } else {
+      triggerReload();
+    }
+  }
+});
+
+function update() {
+  if (flashTimer > 0) flashTimer--;
+  if (messageTimer > 0) messageTimer--;
+
+  if (gameState === GAME_STATE.RELOADING) {
+    reloadTimer--;
+    if (reloadTimer <= 0) {
+      currentAmmo = maxMagazineAmmo;
+      gameState = GAME_STATE.PLAYING;
+    }
+  }
+
+  if (gameState === GAME_STATE.PLAYING) {
+    spawnCooldown++;
+    let spawnRate = Math.max(45, 75 - round * 3);
+    if (spawnCooldown > spawnRate) {
+      let newBatch = createBird(canvas, round);
+      birds.push(...newBatch);
+      spawnCooldown = 0;
+    }
+
+    for (let i = birds.length - 1; i >= 0; i--) {
+      let bird = birds[i];
+      if (bird.state === "flying") {
+        bird.x += bird.vx;
+        bird.y += bird.vy;
+        if (bird.x > canvas.width + 120 || bird.x < -120 || bird.y < -120) {
+          bird.state = "escaped";
+        }
+      } else if (bird.state === "hit" || bird.state === "falling") {
+        bird.fallTimer++;
+        bird.y += 14;
+        if (bird.fallTimer > 12) bird.state = "dead";
+      }
+    }
+
+    birds = birds.filter((b) => b.state !== "dead" && b.state !== "escaped");
+
+    if (birdsShotThisRound >= birdsNeededToClear) {
+      round++;
+      birdsNeededToClear = 6 + Math.floor(round * 1.5);
+      startNewRound();
+    }
+  } else if (gameState === GAME_STATE.ROUND_TRANSITION) {
+    for (let bird of birds) {
+      if (bird.state === "flying") {
+        bird.x += bird.vx * 0.5;
+        bird.y += bird.vy * 0.5;
+      }
+    }
+
+    messageTimer--;
+    if (messageTimer <= 0) {
+      gameState = GAME_STATE.PLAYING;
+    }
+  }
+
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    let ft = floatingTexts[i];
+    ft.y -= 1.5;
+    ft.life--;
+    if (ft.life <= 0) floatingTexts.splice(i, 1);
+  }
+}
+
+function drawScenery() {
+  if (images.backgrounds && images.backgrounds[currentBgIndex]) {
+    const activeBg = images.backgrounds[currentBgIndex];
+    ctx.drawImage(activeBg, 0, 0, canvas.width, canvas.height);
+  }
+}
+
+function drawCrosshair() {
+  if (gameState === GAME_STATE.PLAYING) {
+    isHoveringBird = false;
+    for (let bird of birds) {
+      if (bird.state === "flying") {
+        let dist = Math.hypot(mouseX - bird.x, mouseY - bird.y);
+        if (dist <= bird.radius + 15) {
+          isHoveringBird = true;
+          break;
+        }
+      }
+    }
+
+    let size = isHoveringBird ? 55 : 40;
+
+    ctx.save();
+    if (isHoveringBird) {
+      ctx.filter =
+        "brightness(0) saturate(100%) invert(27%) sepia(90%) saturate(7498%) hue-rotate(355deg) brightness(95%) contrast(101%)";
+    }
+
+    ctx.drawImage(
+      images.crosshair,
+      mouseX - size / 2,
+      mouseY - size / 2,
+      size,
+      size,
+    );
+    ctx.restore();
+  }
+}
+
+function drawFloatingTexts() {
+  for (let ft of floatingTexts) {
+    ctx.save();
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillStyle = ft.color;
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 4;
+    ctx.textAlign = "center";
+    ctx.strokeText(ft.text, ft.x, ft.y);
+    ctx.fillText(ft.text, ft.x, ft.y);
+    ctx.restore();
+  }
+}
+
+function drawHUD() {
+  ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+  ctx.fillRect(0, canvas.height - 70, canvas.width, 70);
+
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(0, canvas.height - 70, canvas.width, 70);
+
+  ctx.font = 'bold 16px "Courier New", monospace';
+
+  // ROUND & SHOT
+  ctx.fillStyle = "#facc15";
+  ctx.fillText(`ROUND ${round}`, 30, canvas.height - 30);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("SHOT", 145, canvas.height - 43);
+
+  for (let i = 0; i < maxMagazineAmmo; i++) {
+    ctx.fillStyle = i < currentAmmo ? "#facc15" : "#334155";
+    ctx.fillRect(140 + i * 14, canvas.height - 32, 10, 16);
+  }
+
+  // HIT PROGRESS
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText("HIT", 305, canvas.height - 30);
+
+  let startX = 350;
+  for (let i = 0; i < birdsNeededToClear; i++) {
+    let isHit = i < birdsShotThisRound;
+    let birdImg = images.birds[0];
+
+    ctx.save();
+    if (!isHit) {
+      ctx.filter = "brightness(0.2) grayscale(100%)";
+    }
+    if (birdImg && birdImg.complete) {
+      ctx.drawImage(birdImg, startX + i * 26, canvas.height - 48, 22, 22);
+    }
+    ctx.restore();
+  }
+
+  // INFORMASI DI ATAS LAYAR (TANPA BACKGROUND / TRANSPARAN)
+  ctx.save();
+  ctx.font = 'bold 22px "Courier New", monospace';
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 4;
+
+  // A. SCORE & HIGH SCORE DI POJOK KIRI ATAS
+  let formattedScore = String(score).padStart(6, "0");
+
+  ctx.fillStyle = "#ffffff";
+  ctx.textAlign = "left";
+  ctx.strokeText(`SCORE: ${formattedScore}`, 30, 40);
+  ctx.fillText(`SCORE: ${formattedScore}`, 30, 40);
+
+  ctx.fillStyle = "#facc15";
+  ctx.strokeText(`HI: ${String(highScore).padStart(6, "0")}`, 30, 70);
+  ctx.fillText(`HI: ${String(highScore).padStart(6, "0")}`, 30, 70);
+
+  // B. TIMER DI POJOK KANAN ATAS
+  let mins = Math.floor(gameTimer / 60);
+  let secs = gameTimer % 60;
+  let timeFormatted = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
+
+  ctx.fillStyle = gameTimer <= 10 ? "#ef4444" : "#facc15";
+  ctx.textAlign = "right";
+  ctx.strokeText(`TIME: ${timeFormatted}`, canvas.width - 30, 40);
+  ctx.fillText(`TIME: ${timeFormatted}`, canvas.width - 30, 40);
+
+  ctx.restore();
+}
+
+function drawUIOverlay() {
+  if (gameState === GAME_STATE.LOADING) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.9)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = "#facc15";
+    ctx.font = 'bold 36px "Courier New", monospace';
+    ctx.textAlign = "center";
+    ctx.fillText("LOADING ASSETS...", canvas.width / 2, canvas.height / 2);
+    ctx.textAlign = "left";
+  } else if (gameState === GAME_STATE.START) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.textAlign = "center";
+    ctx.font = 'bold 56px "Courier New", monospace';
+    ctx.fillStyle = "#facc15";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 6;
+    ctx.strokeText("BIRD SHOT", canvas.width / 2, canvas.height / 2 - 110);
+    ctx.fillText("BIRD SHOT", canvas.width / 2, canvas.height / 2 - 110);
+
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText(
+      "- RETRO ARCADE EDITION -",
+      canvas.width / 2,
+      canvas.height / 2 - 60,
+    );
+
+    let playYCenter = canvas.height / 2 + 10;
+    let creditsYCenter = canvas.height / 2 + 65;
+
+    let isHoverPlay =
+      mouseX > canvas.width / 2 - 80 &&
+      mouseX < canvas.width / 2 + 80 &&
+      mouseY > playYCenter - 25 &&
+      mouseY < playYCenter + 10;
+    let isHoverCredits =
+      mouseX > canvas.width / 2 - 80 &&
+      mouseX < canvas.width / 2 + 80 &&
+      mouseY > creditsYCenter - 25 &&
+      mouseY < creditsYCenter + 10;
+
+    if (isHoverPlay) selectedMenuIndex = 0;
+    if (isHoverCredits) selectedMenuIndex = 1;
+
+    ctx.font = 'bold 28px "Courier New", monospace';
+
+    ctx.fillStyle = selectedMenuIndex === 0 ? "#ffffff" : "#64748b";
+    ctx.fillText("PLAY", canvas.width / 2, playYCenter);
+
+    ctx.fillStyle = selectedMenuIndex === 1 ? "#ffffff" : "#64748b";
+    ctx.fillText("CREDITS", canvas.width / 2, creditsYCenter);
+
+    ctx.textAlign = "left";
+  } else if (gameState === GAME_STATE.RELOADING) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.textAlign = "center";
+    ctx.font = 'bold 42px "Courier New", monospace';
+    ctx.fillStyle = "#facc15";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 5;
+    ctx.strokeText("RELOADING...", canvas.width / 2, canvas.height / 2 - 20);
+    ctx.fillText("RELOADING...", canvas.width / 2, canvas.height / 2 - 20);
+
+    let barWidth = 260;
+    let barHeight = 20;
+    let barX = canvas.width / 2 - barWidth / 2;
+    let barY = canvas.height / 2 + 20;
+    let progress = 1 - reloadTimer / reloadDurationFrames;
+
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(barX, barY, barWidth, barHeight);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX, barY, barWidth, barHeight);
+
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillRect(barX + 3, barY + 3, (barWidth - 6) * progress, barHeight - 6);
+
+    ctx.textAlign = "left";
+  } else if (gameState === GAME_STATE.GAME_OVER) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.82)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.textAlign = "center";
+
+    ctx.font = 'bold 64px "Courier New", monospace';
+    ctx.fillStyle = "#ef4444";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 6;
+    ctx.strokeText("GAME OVER", canvas.width / 2, canvas.height / 2 - 90);
+    ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 90);
+
+    let boxW = 380;
+    let boxH = 130;
+    let boxX = canvas.width / 2 - boxW / 2;
+    let boxY = canvas.height / 2 - 30;
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = "#facc15";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(`FINAL SCORE: ${score}`, canvas.width / 2, boxY + 40);
+    ctx.fillText(`ROUND REACHED: ${round}`, canvas.width / 2, boxY + 85);
+
+    ctx.font = 'bold 18px "Courier New", monospace';
+    ctx.fillStyle = "#38bdf8";
+    ctx.fillText(
+      "CLICK ANYWHERE TO PLAY AGAIN",
+      canvas.width / 2,
+      boxY + boxH + 45,
+    );
+
+    ctx.textAlign = "left";
+  } else if (gameState === GAME_STATE.CREDITS) {
+    ctx.fillStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.textAlign = "center";
+
+    ctx.font = 'bold 48px "Courier New", monospace';
+    ctx.fillStyle = "#facc15";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 6;
+    ctx.strokeText("CREDITS", canvas.width / 2, canvas.height / 2 - 100);
+    ctx.fillText("CREDITS", canvas.width / 2, canvas.height / 2 - 100);
+
+    let boxW = 460;
+    let boxH = 160;
+    let boxX = canvas.width / 2 - boxW / 2;
+    let boxY = canvas.height / 2 - 50;
+
+    ctx.fillStyle = "rgba(15, 23, 42, 0.9)";
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(boxX, boxY, boxW, boxH);
+
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText("BIRD SHOT - RETRO ARCADE", canvas.width / 2, boxY + 40);
+
+    ctx.font = '18px "Courier New", monospace';
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText("Created with HTML5 Canvas & JS", canvas.width / 2, boxY + 80);
+    ctx.fillText(
+      "Inspired by Classic NES & Arcade Games",
+      canvas.width / 2,
+      boxY + 115,
+    );
+
+    ctx.font = 'bold 16px "Courier New", monospace';
+    ctx.fillStyle = "#facc15";
+    ctx.fillText(
+      "Click or Press Enter to Back",
+      canvas.width / 2,
+      boxY + boxH + 45,
+    );
+
+    ctx.textAlign = "left";
+  }
+
+  if (messageTimer > 0 && gameState !== GAME_STATE.RELOADING) {
+    ctx.save();
+    ctx.font = 'bold 44px "Courier New", monospace';
+    ctx.fillStyle = "#fef08a";
+    ctx.strokeStyle = "#000000";
+    ctx.lineWidth = 5;
+    ctx.textAlign = "center";
+    ctx.strokeText(messageText, canvas.width / 2, canvas.height * 0.35);
+    ctx.fillText(messageText, canvas.width / 2, canvas.height * 0.35);
+    ctx.restore();
+  }
+}
+
+function loop() {
+  update();
+
+  const container = document.getElementById("game-container") || document.body;
+
+  if (gameState === GAME_STATE.PLAYING) {
+    container.style.cursor = "none";
+  } else if (gameState === GAME_STATE.START) {
+    let playYCenter = canvas.height / 2 + 10;
+    let creditsYCenter = canvas.height / 2 + 65;
+
+    let isOverPlay =
+      mouseX > canvas.width / 2 - 80 &&
+      mouseX < canvas.width / 2 + 80 &&
+      mouseY > playYCenter - 25 &&
+      mouseY < playYCenter + 10;
+
+    let isOverCredits =
+      mouseX > canvas.width / 2 - 80 &&
+      mouseX < canvas.width / 2 + 80 &&
+      mouseY > creditsYCenter - 25 &&
+      mouseY < creditsYCenter + 10;
+
+    if (isOverPlay || isOverCredits) {
+      container.style.cursor = "pointer";
+    } else {
+      container.style.cursor = "default";
+    }
+  } else {
+    container.style.cursor = "default";
+  }
+
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  drawScenery();
+  drawBirds(ctx, birds);
+  drawFloatingTexts();
+  drawHUD();
+  drawCrosshair();
+  drawUIOverlay();
+
+  if (flashTimer > 0) {
+    ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+requestAnimationFrame(loop);
