@@ -1,3 +1,7 @@
+/**
+ * File utama game Bird Shot.
+ * Mengatur state machine, input (mouse/keyboard/ESP32), tembakan, HUD, dan game loop.
+ */
 import {
   initAudio,
   playGunshotSound,
@@ -8,12 +12,16 @@ import {
 import { createBird, drawBirds } from "./bird.js";
 import { images, loadAssets } from "./assets.js";
 
-let currentBgIndex = 0;
-let isHoveringBird = false;
+let currentBgIndex = 0; // Index background acak yang dipakai sesi ini
+let isHoveringBird = false; // True jika crosshair sedang menunjuk burung
 
-// High score persisten menggunakan localStorage
+// High score disimpan di localStorage agar tetap ada setelah refresh
 let highScore = parseInt(localStorage.getItem("duckHuntHighScore")) || 0;
 
+/**
+ * Membuka dialog Web Serial dan menyambungkan ke ESP32 (MPU6050 + tombol tembak).
+ * Hanya didukung di Chrome/Edge.
+ */
 async function connectESP32FromCanvas() {
   if (!("serial" in navigator)) {
     alert("Web Serial tidak didukung browser ini. Gunakan Chrome/Edge.");
@@ -23,22 +31,27 @@ async function connectESP32FromCanvas() {
     port = await navigator.serial.requestPort();
     await port.open({ baudRate: 115200 });
     alert("ESP32 Berhasil Tersambung!");
-    readSerialLoop();
+    readSerialLoop(); // Mulai baca data sensor secara terus-menerus
   } catch (err) {
     alert("Gagal konek: " + err.message);
   }
 }
 
+/**
+ * Logika tembakan pemain (dipakai mouse maupun tombol fisik ESP32).
+ * Mengecek hitbox setiap burung yang sedang terbang, menambah skor, dan reload jika amunisi habis.
+ */
 function handlePlayerShoot(clickX, clickY) {
   if (currentAmmo > 0) {
     currentAmmo--;
     playGunshotSound();
-    flashTimer = 4;
+    flashTimer = 4; // Flash putih singkat di layar sebagai efek muzzle
 
     let hitsThisShot = 0;
     let firstHitX = clickX;
     let firstHitY = clickY;
 
+    // Cek setiap burung terbang: apakah titik tembak masuk radius hitbox
     for (let bird of birds) {
       if (bird.state === "flying") {
         let dist = Math.hypot(clickX - bird.x, clickY - bird.y);
@@ -49,9 +62,11 @@ function handlePlayerShoot(clickX, clickY) {
           hitsThisShot++;
 
           birdsShotThisRound++;
+          // Skor naik per round; streak memberi bonus 25 poin per hit beruntun
           let points = round * 100 + hitStreak * 25;
           score += points;
 
+          // Update high score jika rekor baru
           if (score > highScore) {
             highScore = score;
             localStorage.setItem("duckHuntHighScore", highScore.toString());
@@ -65,17 +80,19 @@ function handlePlayerShoot(clickX, clickY) {
 
     if (hitsThisShot > 0) {
       hitStreak += hitsThisShot;
+      // Teks "HIT!" mengambang di posisi burung yang kena
       floatingTexts.push({
         text: `${hitStreak} HIT!`,
         x: firstHitX,
         y: firstHitY - 20,
-        life: 45,
+        life: 45, // Hilang setelah 45 frame
         color: hitStreak > 2 ? "#facc15" : "#34d399",
       });
     } else {
-      hitStreak = 0;
+      hitStreak = 0; // Meleset = streak reset
     }
 
+    // Otomatis reload jika magasin kosong
     if (currentAmmo === 0) {
       triggerReload();
     }
@@ -84,12 +101,13 @@ function handlePlayerShoot(clickX, clickY) {
   }
 }
 
-// --- VARIABEL HARDWARE ESP32 & MPU6050 ---
+// --- Hardware ESP32 & MPU6050 (kontrol gerak + tombol tembak) ---
 let port,
   reader,
   keepReading = false;
-let motionSensitivity = 60; // Sesuaikan tingkat sensitivitas kemiringan sensor
+let motionSensitivity = 60; // Semakin besar, semakin cepat crosshair merespons kemiringan
 
+/** Loop membaca data serial dari ESP32 (koordinat gerak + sinyal SHOOT) */
 async function readSerialLoop() {
   keepReading = true;
   const textDecoder = new TextDecoderStream();
@@ -102,6 +120,7 @@ async function readSerialLoop() {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += value;
+      // Data serial bisa datang terpotong; gabungkan sampai ada newline
       let lines = buffer.split("\n");
       buffer = lines.pop();
       for (const line of lines) {
@@ -113,40 +132,40 @@ async function readSerialLoop() {
   }
 }
 
+/** Mem-parse satu baris data ESP32: "SHOOT" atau "x,y" dari MPU6050 */
 function parseSerialLine(line) {
-  // Jika ESP32 mengirim sinyal tembak
   if (line === "SHOOT") {
     triggerHardwareShoot();
     return;
   }
 
-  // Parse koordinat gerak sensor MPU6050 (x,y)
+  // Format yang diharapkan: "x,y" (nilai kemiringan sensor)
   const parts = line.split(",");
   if (parts.length !== 2) return;
   const x = parseFloat(parts[0]);
   const y = parseFloat(parts[1]);
   if (isNaN(x) || isNaN(y)) return;
 
-  // Hanya gerakkan crosshair jika game sedang berjalan (PLAYING)
+  // Crosshair hanya bergerak saat game sedang dimainkan
   if (gameState === GAME_STATE.PLAYING) {
     mouseX += x * motionSensitivity * 0.05;
     mouseY += y * motionSensitivity * 0.05;
+    // Klem posisi agar tidak keluar layar
     mouseX = Math.max(10, Math.min(canvas.width - 10, mouseX));
     mouseY = Math.max(10, Math.min(canvas.height - 10, mouseY));
   }
 }
 
-// Fungsi khusus tembakan dari tombol fisik ESP32
+/** Tembakan dari tombol fisik ESP32: memakai posisi crosshair saat ini */
 function triggerHardwareShoot() {
   if (gameState !== GAME_STATE.PLAYING) return;
-
-  // Memanggil logika tembakan yang sama seperti klik mouse
   handlePlayerShoot(mouseX, mouseY);
 }
 
 const canvas = document.getElementById("duckHuntCanvas");
 const ctx = canvas.getContext("2d");
 
+/** Menyesuaikan ukuran canvas dengan jendela browser */
 function resizeCanvas() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
@@ -154,38 +173,39 @@ function resizeCanvas() {
 window.addEventListener("resize", resizeCanvas);
 resizeCanvas();
 
+// State machine game: menentukan layar mana yang ditampilkan dan input apa yang aktif
 const GAME_STATE = {
-  LOADING: 0,
-  START: 1,
-  PLAYING: 2,
-  ROUND_TRANSITION: 3,
-  RELOADING: 4,
-  GAME_OVER: 5,
-  CREDITS: 6,
+  LOADING: 0, // Sedang memuat gambar
+  START: 1, // Menu utama
+  PLAYING: 2, // Sedang bermain
+  ROUND_TRANSITION: 3, // Jeda singkat antar round
+  RELOADING: 4, // Sedang mengisi ulang amunisi
+  GAME_OVER: 5, // Waktu habis
+  CREDITS: 6, // Layar kredit
 };
 
 let gameState = GAME_STATE.LOADING;
 let score = 0;
 let round = 1;
-let birdsNeededToClear = 6;
+let birdsNeededToClear = 6; // Jumlah burung yang harus ditembak untuk naik round
 let birdsShotThisRound = 0;
 
-let hitStreak = 0;
-let floatingTexts = [];
-let gameTimer = 60;
+let hitStreak = 0; // Hit beruntun tanpa meleset
+let floatingTexts = []; // Teks skor/hit yang mengambang di layar
+let gameTimer = 60; // Durasi permainan dalam detik
 let timerInterval = null;
 
 let maxMagazineAmmo = 6;
 let currentAmmo = 6;
 
-let flashTimer = 0;
-let messageTimer = 0;
+let flashTimer = 0; // Sisa frame flash putih saat menembak
+let messageTimer = 0; // Sisa frame untuk pesan di tengah layar (mis. "ROUND 2")
 let messageText = "";
 let reloadTimer = 0;
-const reloadDurationFrames = 50;
+const reloadDurationFrames = 50; // Lama reload ≈ 50 frame
 
-let birds = [];
-let spawnCooldown = 0;
+let birds = []; // Semua burung yang sedang ada di lapangan
+let spawnCooldown = 0; // Penghitung frame sampai spawn berikutnya
 
 let mouseX = 0;
 let mouseY = 0;
@@ -194,10 +214,12 @@ window.addEventListener("mousemove", (e) => {
   mouseY = e.clientY;
 });
 
+// Setelah semua gambar siap, pindah ke menu START
 loadAssets(() => {
   gameState = GAME_STATE.START;
 });
 
+/** Menyiapkan round baru: isi amunisi, tampilkan teks ROUND, lalu lanjut bermain */
 function startNewRound() {
   birdsShotThisRound = 0;
   currentAmmo = maxMagazineAmmo;
@@ -208,6 +230,7 @@ function startNewRound() {
   gameState = GAME_STATE.ROUND_TRANSITION;
 }
 
+/** Memulai sesi game dari awal: reset skor, timer, dan pilih background acak */
 function startGame() {
   initAudio();
   playBGM();
@@ -218,11 +241,13 @@ function startGame() {
   floatingTexts = [];
   gameTimer = 60;
 
+  // Pilih salah satu dari 3 background secara acak
   if (images.backgrounds && images.backgrounds.length > 0) {
     currentBgIndex = Math.floor(Math.random() * images.backgrounds.length);
   }
 
   if (timerInterval) clearInterval(timerInterval);
+  // Timer mundur setiap 1 detik selama game aktif
   timerInterval = setInterval(() => {
     if (
       gameState === GAME_STATE.PLAYING ||
@@ -242,6 +267,7 @@ function startGame() {
   gameState = GAME_STATE.PLAYING;
 }
 
+/** Memulai proses reload jika magasin belum penuh dan belum sedang reload */
 function triggerReload() {
   if (gameState === GAME_STATE.RELOADING || currentAmmo >= maxMagazineAmmo)
     return;
@@ -251,8 +277,9 @@ function triggerReload() {
   playReloadSound();
 }
 
-let selectedMenuIndex = 0; // 0 untuk PLAY, 1 untuk CREDITS, 2 untuk ESP32
+let selectedMenuIndex = 0; // 0 = PLAY, 1 = CREDITS, 2 = ESP32
 
+// Navigasi menu dengan keyboard: panah atas/bawah + Enter
 window.addEventListener("keydown", (e) => {
   if (gameState === GAME_STATE.START) {
     if (e.key === "ArrowUp") {
@@ -275,6 +302,7 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+// Klik mouse: menu, credits, restart, atau tembak
 window.addEventListener("click", (e) => {
   initAudio();
   const clickX = e.clientX;
@@ -285,6 +313,7 @@ window.addEventListener("click", (e) => {
     let creditsYCenter = canvas.height / 2 + 30;
     let espYCenter = canvas.height / 2 + 80;
 
+    // Hitbox tombol PLAY
     if (
       clickX > canvas.width / 2 - 120 &&
       clickX < canvas.width / 2 + 120 &&
@@ -313,24 +342,32 @@ window.addEventListener("click", (e) => {
     return;
   }
 
+  // Klik di layar Game Over = main lagi
   if (gameState === GAME_STATE.GAME_OVER) {
     startGame();
     return;
   }
 
   if (gameState === GAME_STATE.PLAYING) {
+    // Abaikan klik di area HUD bawah agar tidak menembak tidak sengaja
     if (clickY > canvas.height - 70) return;
 
+    // Jika ESP32 tersambung, tembakan hanya dari tombol fisik (bukan mouse)
     if (!port) {
       handlePlayerShoot(clickX, clickY);
     }
   }
 });
 
+/**
+ * Update logika tiap frame: spawn burung, gerak, jatuh, round, teks mengambang.
+ * Dipanggil dari loop() sebelum menggambar.
+ */
 function update() {
   if (flashTimer > 0) flashTimer--;
   if (messageTimer > 0) messageTimer--;
 
+  // Selesai reload → isi amunisi dan kembali bermain
   if (gameState === GAME_STATE.RELOADING) {
     reloadTimer--;
     if (reloadTimer <= 0) {
@@ -341,6 +378,7 @@ function update() {
 
   if (gameState === GAME_STATE.PLAYING) {
     spawnCooldown++;
+    // Semakin tinggi round, semakin cepat spawn (minimal setiap 45 frame)
     let spawnRate = Math.max(45, 75 - round * 3);
     if (spawnCooldown > spawnRate) {
       let newBatch = createBird(canvas, round);
@@ -348,6 +386,7 @@ function update() {
       spawnCooldown = 0;
     }
 
+    // Gerakkan burung; tandai escaped jika keluar layar
     for (let i = birds.length - 1; i >= 0; i--) {
       let bird = birds[i];
       if (bird.state === "flying") {
@@ -363,14 +402,17 @@ function update() {
       }
     }
 
+    // Buang burung yang sudah mati atau kabur agar array tetap ringan
     birds = birds.filter((b) => b.state !== "dead" && b.state !== "escaped");
 
+    // Target round tercapai → naik round dan tambah kuota burung
     if (birdsShotThisRound >= birdsNeededToClear) {
       round++;
       birdsNeededToClear = 6 + Math.floor(round * 1.5);
       startNewRound();
     }
   } else if (gameState === GAME_STATE.ROUND_TRANSITION) {
+    // Saat transisi, burung yang masih terbang melambat
     for (let bird of birds) {
       if (bird.state === "flying") {
         bird.x += bird.vx * 0.5;
@@ -384,6 +426,7 @@ function update() {
     }
   }
 
+  // Teks "HIT!" naik perlahan lalu hilang
   for (let i = floatingTexts.length - 1; i >= 0; i--) {
     let ft = floatingTexts[i];
     ft.y -= 1.5;
@@ -392,6 +435,7 @@ function update() {
   }
 }
 
+/** Menggambar background sesuai index yang dipilih di awal sesi */
 function drawScenery() {
   if (images.backgrounds && images.backgrounds[currentBgIndex]) {
     const activeBg = images.backgrounds[currentBgIndex];
@@ -399,6 +443,7 @@ function drawScenery() {
   }
 }
 
+/** Menggambar crosshair di posisi mouse; membesar dan memerah jika mengarah ke burung */
 function drawCrosshair() {
   if (gameState === GAME_STATE.PLAYING) {
     isHoveringBird = false;
@@ -416,6 +461,7 @@ function drawCrosshair() {
 
     ctx.save();
     if (isHoveringBird) {
+      // Filter CSS agar crosshair terlihat merah saat lock-on
       ctx.filter =
         "brightness(0) saturate(100%) invert(27%) sepia(90%) saturate(7498%) hue-rotate(355deg) brightness(95%) contrast(101%)";
     }
@@ -431,6 +477,7 @@ function drawCrosshair() {
   }
 }
 
+/** Menggambar teks hit yang mengambang di atas burung yang tertembak */
 function drawFloatingTexts() {
   for (let ft of floatingTexts) {
     ctx.save();
@@ -445,7 +492,9 @@ function drawFloatingTexts() {
   }
 }
 
+/** HUD: bar bawah (round, amunisi, progress hit) + skor/timer di atas */
 function drawHUD() {
+  // Bar gelap di bagian bawah layar
   ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
   ctx.fillRect(0, canvas.height - 70, canvas.width, 70);
 
@@ -455,10 +504,11 @@ function drawHUD() {
 
   ctx.font = 'bold 16px "Courier New", monospace';
 
-  // ROUND & SHOT
+  // Nomor round
   ctx.fillStyle = "#facc15";
   ctx.fillText(`ROUND ${round}`, 30, canvas.height - 30);
 
+  // Indikator peluru: kuning = terisi, abu-abu = kosong
   ctx.fillStyle = "#ffffff";
   ctx.fillText("SHOT", 145, canvas.height - 43);
 
@@ -467,7 +517,7 @@ function drawHUD() {
     ctx.fillRect(140 + i * 14, canvas.height - 32, 10, 16);
   }
 
-  // HIT PROGRESS
+  // Progress hit: ikon burung terang = sudah ditembak, gelap = belum
   ctx.fillStyle = "#ffffff";
   ctx.fillText("HIT", 305, canvas.height - 30);
 
@@ -486,13 +536,12 @@ function drawHUD() {
     ctx.restore();
   }
 
-  // INFORMASI DI ATAS LAYAR (TANPA BACKGROUND / TRANSPARAN)
+  // Skor & high score (kiri atas), timer (kanan atas) — tanpa kotak latar
   ctx.save();
   ctx.font = 'bold 22px "Courier New", monospace';
   ctx.strokeStyle = "#000000";
   ctx.lineWidth = 4;
 
-  // A. SCORE & HIGH SCORE DI POJOK KIRI ATAS
   let formattedScore = String(score).padStart(6, "0");
 
   ctx.fillStyle = "#ffffff";
@@ -504,11 +553,11 @@ function drawHUD() {
   ctx.strokeText(`High Score: ${String(highScore).padStart(6, "0")}`, 30, 70);
   ctx.fillText(`High Score: ${String(highScore).padStart(6, "0")}`, 30, 70);
 
-  // B. TIMER DI POJOK KANAN ATAS
   let mins = Math.floor(gameTimer / 60);
   let secs = gameTimer % 60;
   let timeFormatted = `${mins}:${secs < 10 ? "0" : ""}${secs}`;
 
+  // Timer memerah jika sisa ≤ 10 detik
   ctx.fillStyle = gameTimer <= 10 ? "#ef4444" : "#facc15";
   ctx.textAlign = "right";
   ctx.strokeText(`TIME: ${timeFormatted}`, canvas.width - 30, 40);
@@ -517,6 +566,9 @@ function drawHUD() {
   ctx.restore();
 }
 
+/**
+ * Overlay UI sesuai state: loading, menu, reload, game over, credits, pesan round.
+ */
 function drawUIOverlay() {
   if (gameState === GAME_STATE.LOADING) {
     ctx.fillStyle = "rgba(0, 0, 0, 0.9)";
@@ -550,6 +602,7 @@ function drawUIOverlay() {
     let creditsYCenter = canvas.height / 2 + 30;
     let espYCenter = canvas.height / 2 + 80;
 
+    // Deteksi hover mouse di tombol menu untuk highlight
     let isHoverPlay =
       mouseX > canvas.width / 2 - 120 &&
       mouseX < canvas.width / 2 + 120 &&
@@ -572,15 +625,13 @@ function drawUIOverlay() {
 
     ctx.font = 'bold 26px "Courier New", monospace';
 
-    // Tombol PLAY
     ctx.fillStyle = selectedMenuIndex === 0 ? "#ffffff" : "#64748b";
     ctx.fillText("PLAY", canvas.width / 2, playYCenter);
 
-    // Tombol CREDITS
     ctx.fillStyle = selectedMenuIndex === 1 ? "#ffffff" : "#64748b";
     ctx.fillText("CREDITS", canvas.width / 2, creditsYCenter);
 
-    // Tombol SAMBUNGKAN ESP32
+    // Hijau jika ESP32 sudah tersambung
     ctx.fillStyle = port
       ? "#22c55e"
       : selectedMenuIndex === 2
@@ -605,6 +656,7 @@ function drawUIOverlay() {
     ctx.strokeText("RELOADING...", canvas.width / 2, canvas.height / 2 - 20);
     ctx.fillText("RELOADING...", canvas.width / 2, canvas.height / 2 - 20);
 
+    // Progress bar reload
     let barWidth = 260;
     let barHeight = 20;
     let barX = canvas.width / 2 - barWidth / 2;
@@ -707,6 +759,7 @@ function drawUIOverlay() {
     ctx.textAlign = "left";
   }
 
+  // Pesan tengah layar (misalnya "ROUND 2"), tidak ditampilkan saat reload
   if (messageTimer > 0 && gameState !== GAME_STATE.RELOADING) {
     ctx.save();
     ctx.font = 'bold 44px "Courier New", monospace';
@@ -720,11 +773,16 @@ function drawUIOverlay() {
   }
 }
 
+/**
+ * Game loop: update logika → atur kursor → gambar semua layer → flash tembakan.
+ * requestAnimationFrame dipanggil ulang setiap frame (~60fps).
+ */
 function loop() {
   update();
 
   const container = document.getElementById("game-container") || document.body;
 
+  // Sembunyikan kursor OS saat bermain (diganti crosshair canvas)
   if (gameState === GAME_STATE.PLAYING) {
     container.style.cursor = "none";
   } else if (gameState === GAME_STATE.START) {
@@ -750,6 +808,7 @@ function loop() {
       mouseY > espYCenter - 25 &&
       mouseY < espYCenter + 10;
 
+    // Pointer di tombol menu, default di area lain
     if (isOverPlay || isOverCredits || isOverESP) {
       container.style.cursor = "pointer";
     } else {
@@ -761,6 +820,7 @@ function loop() {
 
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
+  // Urutan gambar: background → burung → teks hit → HUD → crosshair → overlay menu
   drawScenery();
   drawBirds(ctx, birds);
   drawFloatingTexts();
@@ -768,6 +828,7 @@ function loop() {
   drawCrosshair();
   drawUIOverlay();
 
+  // Flash putih singkat setiap kali menembak
   if (flashTimer > 0) {
     ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -776,4 +837,5 @@ function loop() {
   requestAnimationFrame(loop);
 }
 
+// Mulai loop pertama kali
 requestAnimationFrame(loop);

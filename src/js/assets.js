@@ -1,42 +1,53 @@
+/**
+ * Modul pemuat gambar (background, sprite burung, dan crosshair).
+ * Game menunggu semua asset selesai dimuat sebelum masuk ke menu START.
+ */
+
+// Objek penampung semua gambar yang dipakai di game
 export const images = {
-  backgrounds: [new Image(), new Image(), new Image()], // 3 Background
+  backgrounds: [new Image(), new Image(), new Image()], // 3 background bergantian
   birds: [
-    new Image(), // frame 1
+    new Image(), // frame 1 - kepakan sayap
     new Image(), // frame 2
     new Image(), // frame 3
     new Image(), // frame 4
     new Image(), // frame 5
     new Image(), // frame 6
-    new Image(), // frame 7
-    new Image(), // frame 8
+    new Image(), // frame 7 - tertembak
+    new Image(), // frame 8 - jatuh
   ],
-  crosshair: new Image(),
+  crosshair: new Image(), // Bidik senjata pemain
 };
 
-let assetsLoaded = 0;
-// Total asset: 3 background + 8 bird frames + 1 crosshair = 12 asset
+let assetsLoaded = 0; // Penghitung berapa asset yang sudah berhasil dimuat
+// Total: 3 background + 8 frame burung + 1 crosshair
 const totalAssets = 12;
 
+/**
+ * Memuat semua gambar game. Memanggil onAllLoaded() setelah semuanya siap.
+ * @param {Function} onAllLoaded - Callback yang dijalankan saat loading selesai
+ */
 export function loadAssets(onAllLoaded) {
-  // 1. Memuat Background dari folder src/img/background/
+  // 1. Background dari folder src/img/background/
   images.backgrounds[0].src = "../src/img/background/1.jpg";
   images.backgrounds[1].src = "../src/img/background/2.jpg";
   images.backgrounds[2].src = "../src/img/background/3.jpg";
 
-  // 2. Memuat Animasi Burung dari folder src/img/bird/ (1.png sampai 8.png)
+  // 2. Sprite animasi burung (1.png sampai 8.png)
   for (let i = 0; i < 8; i++) {
     images.birds[i].src = `../src/img/bird/${i + 1}.png`;
   }
 
-  // 3. Memuat Crosshair lokal dari folder src/img/
+  // 3. Gambar crosshair / bidikan
   images.crosshair.src = "../src/img/crosshair.svg";
 
-  // Gabungkan semua asset ke dalam satu daftar untuk dipantau loadingnya
+  // Satukan semua gambar agar loading-nya bisa dipantau bersama
   const assetList = [...images.backgrounds, ...images.birds, images.crosshair];
 
   assetList.forEach((img) => {
     img.onload = () => {
       assetsLoaded++;
+      // Baru lanjut ke menu jika SEMUA asset sudah ter-load
       if (assetsLoaded === totalAssets) {
         console.log("Semua asset Bird Shot berhasil dimuat!");
         if (onAllLoaded) onAllLoaded();

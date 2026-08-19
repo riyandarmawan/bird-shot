@@ -4,21 +4,24 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Bird Shot - Retro Arcade Edition</title>
+    <!-- Gaya tampilan fullscreen dan canvas -->
     <link rel="stylesheet" href="./src/css/style.css" />
 
-    <!-- External Asset Library: Howler.js CDN -->
+    <!-- Howler.js: library untuk memutar BGM dan efek suara -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/howler/2.2.4/howler.min.js"></script>
   </head>
   <body>
-
+    <!-- Wadah game: mengisi seluruh layar browser -->
     <div id="game-container">
+      <!-- Canvas tempat seluruh game digambar (burung, HUD, menu, dll.) -->
       <canvas id="duckHuntCanvas"></canvas>
     </div>
 
-    <!-- Script Utama (Modular) -->
+    <!-- Modul JS: type="module" agar import/export antar file bisa dipakai -->
     <script type="module" src="./src/js/audio.js"></script>
     <script type="module" src="./src/js/assets.js"></script>
     <script type="module" src="./src/js/bird.js"></script>
+    <!-- game.js adalah entry point utama (loop, input, state machine) -->
     <script type="module" src="./src/js/game.js"></script>
   </body>
 </html>

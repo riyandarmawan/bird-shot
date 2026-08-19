@@ -1,9 +1,12 @@
+/* Reset dasar: semua elemen pakai border-box, teks tidak bisa diseleksi */
 * {
     box-sizing: border-box;
     user-select: none;
     margin: 0;
     padding: 0;
 }
+
+/* Layar penuh, tanpa scrollbar, font retro arcade */
 body, html {
     width: 100%;
     height: 100%;
@@ -11,14 +14,18 @@ body, html {
     overflow: hidden;
     font-family: 'Courier New', Courier, monospace;
 }
+
+/* Container game menempel di seluruh viewport */
 #game-container {
     position: absolute;
     top: 0;
     left: 0;
     width: 100%;
     height: 100%;
-    cursor: none;
+    cursor: none; /* Kursor OS disembunyikan; diganti crosshair di canvas */
 }
+
+/* Canvas mengisi container; biru langit sebagai fallback sebelum background dimuat */
 canvas {
     display: block;
     width: 100%;
