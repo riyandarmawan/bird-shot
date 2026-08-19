@@ -1,8 +1,9 @@
-// Background Music (BGM) bertema chiptune/retro bebas copyright
+// Menggunakan link audio publik yang aman dari CORS atau biarkan kosong/komentar dulu jika pakai file lokal
 const bgm = new Howl({
-  src: ["https://opengameart.org/sites/default/files/bgm_menu_0.mp3"], // Contoh link publik siap pakai
+  src: ["https://actions.google.com/sounds/v1/ambiences/arcade_room.ogg"], // Suasana latar arcade ruangan bebas CORS
   loop: true,
-  volume: 0.3,
+  volume: 0.2,
+  html5: true, // Membantu menghindari masalah audio pool Howler
 });
 
 export function playBGM() {

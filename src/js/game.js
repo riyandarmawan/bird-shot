@@ -14,6 +14,136 @@ let isHoveringBird = false;
 // High score persisten menggunakan localStorage
 let highScore = parseInt(localStorage.getItem("duckHuntHighScore")) || 0;
 
+async function connectESP32FromCanvas() {
+  if (!("serial" in navigator)) {
+    alert("Web Serial tidak didukung browser ini. Gunakan Chrome/Edge.");
+    return;
+  }
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+    alert("ESP32 Berhasil Tersambung!");
+    readSerialLoop();
+  } catch (err) {
+    alert("Gagal konek: " + err.message);
+  }
+}
+
+function handlePlayerShoot(clickX, clickY) {
+  if (currentAmmo > 0) {
+    currentAmmo--;
+    playGunshotSound();
+    flashTimer = 4;
+
+    let hitsThisShot = 0;
+    let firstHitX = clickX;
+    let firstHitY = clickY;
+
+    for (let bird of birds) {
+      if (bird.state === "flying") {
+        let dist = Math.hypot(clickX - bird.x, clickY - bird.y);
+        if (dist <= bird.radius + 15) {
+          playHitSound();
+          bird.state = "hit";
+          bird.fallTimer = 0;
+          hitsThisShot++;
+
+          birdsShotThisRound++;
+          let points = round * 100 + hitStreak * 25;
+          score += points;
+
+          if (score > highScore) {
+            highScore = score;
+            localStorage.setItem("duckHuntHighScore", highScore.toString());
+          }
+
+          firstHitX = bird.x;
+          firstHitY = bird.y;
+        }
+      }
+    }
+
+    if (hitsThisShot > 0) {
+      hitStreak += hitsThisShot;
+      floatingTexts.push({
+        text: `${hitStreak} HIT!`,
+        x: firstHitX,
+        y: firstHitY - 20,
+        life: 45,
+        color: hitStreak > 2 ? "#facc15" : "#34d399",
+      });
+    } else {
+      hitStreak = 0;
+    }
+
+    if (currentAmmo === 0) {
+      triggerReload();
+    }
+  } else {
+    triggerReload();
+  }
+}
+
+// --- VARIABEL HARDWARE ESP32 & MPU6050 ---
+let port,
+  reader,
+  keepReading = false;
+let motionSensitivity = 60; // Sesuaikan tingkat sensitivitas kemiringan sensor
+
+async function readSerialLoop() {
+  keepReading = true;
+  const textDecoder = new TextDecoderStream();
+  const readableStreamClosed = port.readable.pipeTo(textDecoder.writable);
+  reader = textDecoder.readable.getReader();
+
+  let buffer = "";
+  while (keepReading) {
+    try {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += value;
+      let lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        parseSerialLine(line.trim());
+      }
+    } catch (err) {
+      break;
+    }
+  }
+}
+
+function parseSerialLine(line) {
+  // Jika ESP32 mengirim sinyal tembak
+  if (line === "SHOOT") {
+    triggerHardwareShoot();
+    return;
+  }
+
+  // Parse koordinat gerak sensor MPU6050 (x,y)
+  const parts = line.split(",");
+  if (parts.length !== 2) return;
+  const x = parseFloat(parts[0]);
+  const y = parseFloat(parts[1]);
+  if (isNaN(x) || isNaN(y)) return;
+
+  // Hanya gerakkan crosshair jika game sedang berjalan (PLAYING)
+  if (gameState === GAME_STATE.PLAYING) {
+    mouseX += x * motionSensitivity * 0.05;
+    mouseY += y * motionSensitivity * 0.05;
+    mouseX = Math.max(10, Math.min(canvas.width - 10, mouseX));
+    mouseY = Math.max(10, Math.min(canvas.height - 10, mouseY));
+  }
+}
+
+// Fungsi khusus tembakan dari tombol fisik ESP32
+function triggerHardwareShoot() {
+  if (gameState !== GAME_STATE.PLAYING) return;
+
+  // Memanggil logika tembakan yang sama seperti klik mouse
+  handlePlayerShoot(mouseX, mouseY);
+}
+
 const canvas = document.getElementById("duckHuntCanvas");
 const ctx = canvas.getContext("2d");
 
@@ -121,17 +251,21 @@ function triggerReload() {
   playReloadSound();
 }
 
-let selectedMenuIndex = 0; // 0 untuk PLAY, 1 untuk CREDITS
+let selectedMenuIndex = 0; // 0 untuk PLAY, 1 untuk CREDITS, 2 untuk ESP32
 
 window.addEventListener("keydown", (e) => {
   if (gameState === GAME_STATE.START) {
-    if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-      selectedMenuIndex = selectedMenuIndex === 0 ? 1 : 0;
+    if (e.key === "ArrowUp") {
+      selectedMenuIndex = (selectedMenuIndex - 1 + 3) % 3;
+    } else if (e.key === "ArrowDown") {
+      selectedMenuIndex = (selectedMenuIndex + 1) % 3;
     } else if (e.key === "Enter") {
       if (selectedMenuIndex === 0) {
         startGame();
-      } else {
+      } else if (selectedMenuIndex === 1) {
         gameState = GAME_STATE.CREDITS;
+      } else if (selectedMenuIndex === 2) {
+        connectESP32FromCanvas();
       }
     }
   } else if (gameState === GAME_STATE.CREDITS) {
@@ -147,23 +281,31 @@ window.addEventListener("click", (e) => {
   const clickY = e.clientY;
 
   if (gameState === GAME_STATE.START) {
-    let playYCenter = canvas.height / 2 + 10;
-    let creditsYCenter = canvas.height / 2 + 65;
+    let playYCenter = canvas.height / 2 - 20;
+    let creditsYCenter = canvas.height / 2 + 30;
+    let espYCenter = canvas.height / 2 + 80;
 
     if (
-      clickX > canvas.width / 2 - 80 &&
-      clickX < canvas.width / 2 + 80 &&
+      clickX > canvas.width / 2 - 120 &&
+      clickX < canvas.width / 2 + 120 &&
       clickY > playYCenter - 25 &&
       clickY < playYCenter + 10
     ) {
       startGame();
     } else if (
-      clickX > canvas.width / 2 - 80 &&
-      clickX < canvas.width / 2 + 80 &&
+      clickX > canvas.width / 2 - 120 &&
+      clickX < canvas.width / 2 + 120 &&
       clickY > creditsYCenter - 25 &&
       clickY < creditsYCenter + 10
     ) {
       gameState = GAME_STATE.CREDITS;
+    } else if (
+      clickX > canvas.width / 2 - 140 &&
+      clickX < canvas.width / 2 + 140 &&
+      clickY > espYCenter - 25 &&
+      clickY < espYCenter + 10
+    ) {
+      connectESP32FromCanvas();
     }
     return;
   } else if (gameState === GAME_STATE.CREDITS) {
@@ -179,57 +321,8 @@ window.addEventListener("click", (e) => {
   if (gameState === GAME_STATE.PLAYING) {
     if (clickY > canvas.height - 70) return;
 
-    if (currentAmmo > 0) {
-      currentAmmo--;
-      playGunshotSound();
-      flashTimer = 4;
-
-      let hitsThisShot = 0;
-      let firstHitX = clickX;
-      let firstHitY = clickY;
-
-      for (let bird of birds) {
-        if (bird.state === "flying") {
-          let dist = Math.hypot(clickX - bird.x, clickY - bird.y);
-          if (dist <= bird.radius + 15) {
-            playHitSound();
-            bird.state = "hit";
-            bird.fallTimer = 0;
-            hitsThisShot++;
-
-            birdsShotThisRound++;
-            let points = round * 100 + hitStreak * 25;
-            score += points;
-
-            if (score > highScore) {
-              highScore = score;
-              localStorage.setItem("duckHuntHighScore", highScore.toString());
-            }
-
-            firstHitX = bird.x;
-            firstHitY = bird.y;
-          }
-        }
-      }
-
-      if (hitsThisShot > 0) {
-        hitStreak += hitsThisShot;
-        floatingTexts.push({
-          text: `${hitStreak} HIT!`,
-          x: firstHitX,
-          y: firstHitY - 20,
-          life: 45,
-          color: hitStreak > 2 ? "#facc15" : "#34d399",
-        });
-      } else {
-        hitStreak = 0;
-      }
-
-      if (currentAmmo === 0) {
-        triggerReload();
-      }
-    } else {
-      triggerReload();
+    if (!port) {
+      handlePlayerShoot(clickX, clickY);
     }
   }
 });
@@ -408,8 +501,8 @@ function drawHUD() {
   ctx.fillText(`SCORE: ${formattedScore}`, 30, 40);
 
   ctx.fillStyle = "#facc15";
-  ctx.strokeText(`HI: ${String(highScore).padStart(6, "0")}`, 30, 70);
-  ctx.fillText(`HI: ${String(highScore).padStart(6, "0")}`, 30, 70);
+  ctx.strokeText(`High Score: ${String(highScore).padStart(6, "0")}`, 30, 70);
+  ctx.fillText(`High Score: ${String(highScore).padStart(6, "0")}`, 30, 70);
 
   // B. TIMER DI POJOK KANAN ATAS
   let mins = Math.floor(gameTimer / 60);
@@ -453,30 +546,51 @@ function drawUIOverlay() {
       canvas.height / 2 - 60,
     );
 
-    let playYCenter = canvas.height / 2 + 10;
-    let creditsYCenter = canvas.height / 2 + 65;
+    let playYCenter = canvas.height / 2 - 20;
+    let creditsYCenter = canvas.height / 2 + 30;
+    let espYCenter = canvas.height / 2 + 80;
 
     let isHoverPlay =
-      mouseX > canvas.width / 2 - 80 &&
-      mouseX < canvas.width / 2 + 80 &&
+      mouseX > canvas.width / 2 - 120 &&
+      mouseX < canvas.width / 2 + 120 &&
       mouseY > playYCenter - 25 &&
       mouseY < playYCenter + 10;
     let isHoverCredits =
-      mouseX > canvas.width / 2 - 80 &&
-      mouseX < canvas.width / 2 + 80 &&
+      mouseX > canvas.width / 2 - 120 &&
+      mouseX < canvas.width / 2 + 120 &&
       mouseY > creditsYCenter - 25 &&
       mouseY < creditsYCenter + 10;
+    let isHoverESP =
+      mouseX > canvas.width / 2 - 140 &&
+      mouseX < canvas.width / 2 + 140 &&
+      mouseY > espYCenter - 25 &&
+      mouseY < espYCenter + 10;
 
     if (isHoverPlay) selectedMenuIndex = 0;
     if (isHoverCredits) selectedMenuIndex = 1;
+    if (isHoverESP) selectedMenuIndex = 2;
 
-    ctx.font = 'bold 28px "Courier New", monospace';
+    ctx.font = 'bold 26px "Courier New", monospace';
 
+    // Tombol PLAY
     ctx.fillStyle = selectedMenuIndex === 0 ? "#ffffff" : "#64748b";
     ctx.fillText("PLAY", canvas.width / 2, playYCenter);
 
+    // Tombol CREDITS
     ctx.fillStyle = selectedMenuIndex === 1 ? "#ffffff" : "#64748b";
     ctx.fillText("CREDITS", canvas.width / 2, creditsYCenter);
+
+    // Tombol SAMBUNGKAN ESP32
+    ctx.fillStyle = port
+      ? "#22c55e"
+      : selectedMenuIndex === 2
+        ? "#ffffff"
+        : "#64748b";
+    ctx.fillText(
+      port ? "ESP32 CONNECTED" : "SAMBUNGKAN ESP32",
+      canvas.width / 2,
+      espYCenter,
+    );
 
     ctx.textAlign = "left";
   } else if (gameState === GAME_STATE.RELOADING) {
@@ -614,22 +728,29 @@ function loop() {
   if (gameState === GAME_STATE.PLAYING) {
     container.style.cursor = "none";
   } else if (gameState === GAME_STATE.START) {
-    let playYCenter = canvas.height / 2 + 10;
-    let creditsYCenter = canvas.height / 2 + 65;
+    let playYCenter = canvas.height / 2 - 20;
+    let creditsYCenter = canvas.height / 2 + 30;
+    let espYCenter = canvas.height / 2 + 80;
 
     let isOverPlay =
-      mouseX > canvas.width / 2 - 80 &&
-      mouseX < canvas.width / 2 + 80 &&
+      mouseX > canvas.width / 2 - 120 &&
+      mouseX < canvas.width / 2 + 120 &&
       mouseY > playYCenter - 25 &&
       mouseY < playYCenter + 10;
 
     let isOverCredits =
-      mouseX > canvas.width / 2 - 80 &&
-      mouseX < canvas.width / 2 + 80 &&
+      mouseX > canvas.width / 2 - 120 &&
+      mouseX < canvas.width / 2 + 120 &&
       mouseY > creditsYCenter - 25 &&
       mouseY < creditsYCenter + 10;
 
-    if (isOverPlay || isOverCredits) {
+    let isOverESP =
+      mouseX > canvas.width / 2 - 140 &&
+      mouseX < canvas.width / 2 + 140 &&
+      mouseY > espYCenter - 25 &&
+      mouseY < espYCenter + 10;
+
+    if (isOverPlay || isOverCredits || isOverESP) {
       container.style.cursor = "pointer";
     } else {
       container.style.cursor = "default";
